@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <future>
 #include <map>
 #include <memory>
 #include <random>
@@ -32,6 +33,10 @@ namespace fido2bridge {
 static constexpr double INACTIVITY_CLEANUP_SECONDS   = 30.0;
 static constexpr int    MAX_SIMULTANEOUS_CONNECTIONS = 100;
 static constexpr size_t PACKET_SIZE                  = 64;
+// CTAPHID_KEEPALIVE while the card works: at least every 100 ms (CTAP 2.2,
+// USB HID), with status "still processing".
+static constexpr auto    KEEPALIVE_INTERVAL = std::chrono::milliseconds(100);
+static constexpr uint8_t STATUS_PROCESSING  = 0x01;
 
 static const Bytes BROADCAST_CHANNEL = {0xFF, 0xFF, 0xFF, 0xFF};
 
@@ -278,11 +283,20 @@ private:
     }
 
     bool handle_cbor(const Bytes& channel, const Bytes& buffer, Bytes& out) {
-        (void)channel;
         PcscDevice* dev = get_pcsc_device();
         if (!dev) return false;
+        // SCardTransmit blocks until the card is done, so the card is served
+        // on another thread while this one tells the host we're still working.
+        // Without that, hosts give up on a slow card (issue #17). Only that
+        // thread uses the card until get() returns or rethrows its exception.
+        auto answer = std::async(std::launch::async, [dev, &buffer] {
+            return dev->call(CtapHid::CBOR, buffer);
+        });
+        while (answer.wait_for(KEEPALIVE_INTERVAL) !=
+               std::future_status::ready)
+            send_keepalive(channel, STATUS_PROCESSING);
         try {
-            out = dev->call(CtapHid::CBOR, buffer);
+            out = answer.get();
         } catch (const CtapError& e) {
             out = Bytes{e.code};  // return the CTAP status byte as the body
         }
@@ -368,6 +382,12 @@ private:
             if (offset >= data.size()) break;
         }
         return out;
+    }
+
+    void send_keepalive(const Bytes& channel, uint8_t status) {
+        for (const auto& pkt : encode_response_packets(
+                 channel, CtapHid::KEEPALIVE, Bytes{status}))
+            uhid_.send_input(pkt);
     }
 
     void send_error(const Bytes& channel, uint8_t error_type) {

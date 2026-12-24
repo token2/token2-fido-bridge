@@ -22,10 +22,11 @@ set(BRIDGE_DEFAULT_PID "" CACHE STRING "Default USB product ID (hex, e.g. 0x0001
 option(STATIC_CXX_RUNTIME "Static-link libstdc++ and libgcc" ON)
 
 find_package(PkgConfig REQUIRED)
+find_package(Threads REQUIRED)
 pkg_check_modules(PCSCLITE REQUIRED IMPORTED_TARGET libpcsclite)
 
 add_executable(token2-fido-bridge src/main.cpp)
-target_link_libraries(token2-fido-bridge PRIVATE PkgConfig::PCSCLITE)
+target_link_libraries(token2-fido-bridge PRIVATE PkgConfig::PCSCLITE Threads::Threads)
 
 if(BRIDGE_DEFAULT_VID)
   target_compile_definitions(token2-fido-bridge PRIVATE BRIDGE_DEFAULT_VID=${BRIDGE_DEFAULT_VID})
